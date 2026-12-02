@@ -102,7 +102,7 @@ async function mergeRestoreData(entities: Record<string, any[]>, profileId: stri
       if (!item?.id) { skippedCount++; continue; }
       const existing = localById.get(item.id);
       if (!existing) {
-        await storage.put(storeName, item);
+        await storage.put(storeName, { ...item, profileId });
         addedCount++;
         storesAffected.add(storeName);
       } else if ((item.updatedAt || item.createdAt || 0) > (existing.updatedAt || existing.createdAt || 0)) {
@@ -320,34 +320,42 @@ export async function prepareGoogleWorkspaceSync(
     throw new Error('The active workspace does not belong to this Google account.');
   }
 
+  setAutoSyncEnabled(false, profileId);
+
   const [backupInfo, storeRows] = await Promise.all([
     findDriveBackupFile(accessToken),
     Promise.all(ENTITY_STORES.map(storeName => storage.getAll(storeName, profileId)))
   ]);
   const hasLocalRecords = storeRows.some(rows => rows.length > 0);
 
-  if (backupInfo && !hasLocalRecords) {
+  if (backupInfo) {
     const settings = await storage.getSingleton<AppState>('appSettings', profileId);
     const result = await restoreFromGoogleDrive(
       accessToken,
       profileId,
       settings?.profiles?.find(profile => profile.id === profileId)?.name || user.displayName || 'Om',
-      user
+      user,
+      hasLocalRecords ? { merge: true } : undefined
     );
     if (!result.success) throw new Error(result.error || 'Could not restore this Google account backup.');
+
+    if (hasLocalRecords) {
+      const syncResult = await syncToGoogleDrive(accessToken, user);
+      if (!syncResult.success) {
+        throw new Error(syncResult.error || 'Could not sync the merged Google account workspace.');
+      }
+      setAutoSyncEnabled(true, profileId);
+      return { restored: true, backupInfo: syncResult.backupInfo || backupInfo };
+    }
+
     setAutoSyncEnabled(true, profileId);
     return { restored: true, backupInfo };
   }
 
-  if (!backupInfo) {
-    const result = await syncToGoogleDrive(accessToken, user);
-    if (!result.success) throw new Error(result.error || 'Could not create the first Google Drive backup.');
-    setAutoSyncEnabled(true, profileId);
-    return { restored: false, backupInfo: result.backupInfo || null };
-  }
-
+  const result = await syncToGoogleDrive(accessToken, user);
+  if (!result.success) throw new Error(result.error || 'Could not create the first Google Drive backup.');
   setAutoSyncEnabled(true, profileId);
-  return { restored: false, backupInfo };
+  return { restored: false, backupInfo: result.backupInfo || null };
 }
 
 /**
@@ -568,6 +576,9 @@ export async function syncToGoogleDrive(
 
     onProgress?.(30, 'uploading');
     const existingFile = await findDriveBackupFile(accessToken);
+    if (existingFile && totalActiveCount === 0) {
+      throw new Error('Drive backup overwrite blocked because this workspace is empty. Restore or verify the workspace before syncing.');
+    }
 
     const metadata = {
       name: BACKUP_FILE_NAME,
@@ -590,12 +601,7 @@ export async function syncToGoogleDrive(
 
     // --- Fix #8: Versioned backups — copy old backup with date suffix before overwriting ---
     if (existingFile) {
-      try {
-        await createDatedBackupCopy(accessToken, existingFile.fileId);
-      } catch (err) {
-        console.warn('[GoogleDriveSync] Failed to create dated backup copy:', err);
-        // Non-fatal: proceed with overwrite even if copy fails
-      }
+      await createDatedBackupCopy(accessToken, existingFile.fileId);
     }
 
     onProgress?.(50, 'uploading');

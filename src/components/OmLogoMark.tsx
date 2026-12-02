@@ -1,5 +1,5 @@
 import React from 'react';
-import omLogoOrb from '../assets/om-logo-orb.svg';
+import ombinjaLogo from '../assets/ombinja-logo.png';
 
 interface OmLogoMarkProps {
   className?: string;
@@ -7,6 +7,6 @@ interface OmLogoMarkProps {
 
 export const OmLogoMark: React.FC<OmLogoMarkProps> = ({ className = '' }) => (
   <span className={`om-logo-mark ${className}`} aria-hidden="true">
-    <img src={omLogoOrb} alt="" />
+    <img src={ombinjaLogo} alt="" />
   </span>
 );

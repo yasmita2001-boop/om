@@ -191,7 +191,7 @@ class AlarmManagerService {
       if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         new Notification(`Alarm: ${data.title}`, {
           body: data.subtitle || `Time: ${data.timeStr}`,
-          icon: './om-icon.svg'
+          icon: './pwa-192x192.png'
         });
       }
     } catch {}

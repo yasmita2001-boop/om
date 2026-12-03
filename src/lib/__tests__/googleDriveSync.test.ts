@@ -30,7 +30,7 @@ vi.mock('../universalDataManager', () => ({
   UniversalDataManager: { getInstance: () => mocks.manager }
 }));
 
-import { beginGoogleWorkspaceSyncSetup, isGoogleWorkspaceSyncReady, prepareGoogleWorkspaceSync, syncToGoogleDrive } from '../googleDriveSync';
+import { beginGoogleWorkspaceSyncSetup, isAutoSyncEnabled, isGoogleWorkspaceSyncReady, prepareGoogleWorkspaceSync, setAutoSyncEnabled, syncToGoogleDrive } from '../googleDriveSync';
 
 const user = {
   uid: 'user-1',
@@ -106,19 +106,15 @@ describe('Google Drive workspace sync', () => {
       { id: 'shared', title: 'newer Drive value', updatedAt: 20 },
       { id: 'drive-only', title: 'Drive addition', updatedAt: 15 }
     ];
-    const autoSyncStates: boolean[] = [];
-    const onAutoSync = (event: Event) => autoSyncStates.push((event as CustomEvent<{ enabled: boolean }>).detail.enabled);
-    window.addEventListener('om_gdrive_auto_sync_changed', onAutoSync);
-
+    setAutoSyncEnabled(true, 'google-user-1');
     const result = await prepareGoogleWorkspaceSync('token', user);
 
-    window.removeEventListener('om_gdrive_auto_sync_changed', onAutoSync);
     expect(result.restored).toBe(true);
     expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(true);
     expect(mocks.rows.find(row => row.id === 'shared')?.title).toBe('newer Drive value');
     expect(mocks.rows.map(row => row.id).sort()).toEqual(['drive-only', 'local-only', 'shared']);
     expect(mocks.operations).toEqual(['list', 'list', 'download', 'list', 'copy', 'upload']);
-    expect(autoSyncStates).toEqual([false, true]);
+    expect(isAutoSyncEnabled('google-user-1')).toBe(true);
 
     const uploadCall = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'PATCH');
     const body = String(uploadCall?.[1]?.body);
@@ -128,6 +124,36 @@ describe('Google Drive workspace sync', () => {
       .toEqual(['drive-only', 'local-only', 'shared']);
   });
 
+  it('defaults to manual mode instead of inheriting the old forced Auto-Sync setting', () => {
+    localStorage.setItem('om_gdrive_auto_sync_enabled:google-user-1', 'true');
+
+    expect(isAutoSyncEnabled('google-user-1')).toBe(false);
+  });
+
+  it('restores Drive data without uploading in manual mode', async () => {
+    mocks.rows = [{ id: 'local-only', title: 'local addition', updatedAt: 12, profileId: 'google-user-1' }];
+    mocks.driveEntities = [{ id: 'drive-only', title: 'Drive addition', updatedAt: 15 }];
+
+    const result = await prepareGoogleWorkspaceSync('token', user);
+
+    expect(result.restored).toBe(true);
+    expect(mocks.rows.map(row => row.id).sort()).toEqual(['drive-only', 'local-only']);
+    expect(mocks.operations).toEqual(['list', 'list', 'download']);
+    expect(isAutoSyncEnabled('google-user-1')).toBe(false);
+    expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(true);
+  });
+
+  it('preserves the user-enabled Auto-Sync preference after Drive restore', async () => {
+    mocks.rows = [{ id: 'local-only', title: 'local addition', updatedAt: 12, profileId: 'google-user-1' }];
+    mocks.driveEntities = [{ id: 'drive-only', title: 'Drive addition', updatedAt: 15 }];
+    setAutoSyncEnabled(true, 'google-user-1');
+
+    await prepareGoogleWorkspaceSync('token', user);
+
+    expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(true);
+    expect(isAutoSyncEnabled('google-user-1')).toBe(true);
+  });
+
   it('keeps sync disabled when Drive restore fails', async () => {
     mocks.rows = [{ id: 'existing', title: 'local value', updatedAt: 1, profileId: 'google-user-1' }];
     mocks.manager.validateImport.mockResolvedValue({ valid: false, error: 'invalid Drive backup' });
@@ -135,7 +161,7 @@ describe('Google Drive workspace sync', () => {
     await expect(prepareGoogleWorkspaceSync('token', user)).rejects.toThrow('invalid Drive backup');
 
     expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(false);
-    expect(localStorage.getItem('om_gdrive_auto_sync_enabled:google-user-1')).toBe('false');
+    expect(isAutoSyncEnabled('google-user-1')).toBe(false);
     expect(mocks.operations).toEqual(['list', 'list', 'download']);
   });
 

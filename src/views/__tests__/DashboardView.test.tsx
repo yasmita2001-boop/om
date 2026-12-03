@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLocalDateString } from '../../lib/dateUtils';
 import DashboardView from '../DashboardView';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -32,7 +33,7 @@ describe('Dashboard finance activity', () => {
           type: 'expense',
           amount: 40,
           category: 'Food & Dining',
-          date: '2026-11-05',
+          date: getLocalDateString(new Date()),
           createdAt: 1
         }]}
         onNavigate={vi.fn()}

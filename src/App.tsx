@@ -811,8 +811,9 @@ function LifeOSApp() {
     setIsUnlockingGoogle(true);
     setGoogleUnlockError(null);
     try {
-      const { signInWithGoogle, prepareGoogleWorkspaceSync, getGoogleWorkspaceProfileId } = await import('./lib/googleDriveSync');
+      const { signInWithGoogle, prepareGoogleWorkspaceSync, getGoogleWorkspaceProfileId, beginGoogleWorkspaceSyncSetup } = await import('./lib/googleDriveSync');
       const result = await signInWithGoogle();
+      beginGoogleWorkspaceSyncSetup(getGoogleWorkspaceProfileId(result.user));
       await handleGoogleAccountChange(result.user);
       try {
         const syncSetup = await prepareGoogleWorkspaceSync(result.accessToken, result.user);

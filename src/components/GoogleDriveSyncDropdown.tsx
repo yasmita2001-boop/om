@@ -58,6 +58,7 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   const [isRestoring, setIsRestoring] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(() => getSavedLastSyncedAt(workspaceProfileId));
   const [autoSync, setAutoSync] = useState<boolean>(() => isAutoSyncEnabled(workspaceProfileId));
+  const [syncReady, setSyncReady] = useState<boolean>(() => isGoogleWorkspaceSyncReady(workspaceProfileId));
   const [backupInfo, setBackupInfo] = useState<GoogleDriveBackupInfo | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false);
@@ -92,8 +93,18 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   useEffect(() => {
     setLastSyncedAt(getSavedLastSyncedAt(workspaceProfileId));
     setAutoSync(isAutoSyncEnabled(workspaceProfileId));
+    setSyncReady(isGoogleWorkspaceSyncReady(workspaceProfileId));
     setBackupInfo(null);
     pendingAutoSyncRef.current = hasPendingSync(workspaceProfileId);
+  }, [workspaceProfileId]);
+
+  useEffect(() => {
+    const handleReadiness = (event: Event) => {
+      const detail = (event as CustomEvent<{ profileId: string; ready: boolean }>).detail;
+      if (detail?.profileId === workspaceProfileId) setSyncReady(detail.ready);
+    };
+    window.addEventListener('om_gdrive_sync_readiness_changed', handleReadiness);
+    return () => window.removeEventListener('om_gdrive_sync_readiness_changed', handleReadiness);
   }, [workspaceProfileId]);
 
   useEffect(() => {
@@ -166,14 +177,14 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   };
 
   useEffect(() => {
-    if (!user || !accessToken || !autoSync || !isGoogleWorkspaceSyncReady(workspaceProfileId)) return;
+    if (!user || !accessToken || !autoSync || !syncReady || !isGoogleWorkspaceSyncReady(workspaceProfileId)) return;
 
     let active = true;
     const schedule = () => {
       if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
       autoSyncTimerRef.current = setTimeout(() => {
         autoSyncTimerRef.current = null;
-        if (!active || !isGoogleWorkspaceSyncReady(workspaceProfileId) || !pendingAutoSyncRef.current || !navigator.onLine || syncingRef.current) return;
+        if (!active || !syncReady || !isGoogleWorkspaceSyncReady(workspaceProfileId) || !pendingAutoSyncRef.current || !navigator.onLine || syncingRef.current) return;
         pendingAutoSyncRef.current = false;
         void executeSync(accessToken, user);
       }, 1200);
@@ -202,7 +213,7 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
       autoSyncTimerRef.current = null;
       scheduleAutoSyncRef.current = () => {};
     };
-  }, [user, accessToken, autoSync, workspaceProfileId]);
+  }, [user, accessToken, autoSync, syncReady, workspaceProfileId]);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -236,12 +247,18 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
       try {
         const syncSetup = await prepareGoogleWorkspaceSync(res.accessToken, res.user);
         setBackupInfo(syncSetup.backupInfo);
-        setAutoSyncEnabled(true, storage.getActiveProfileId());
-        setAutoSync(true);
+        const autoSyncEnabled = isAutoSyncEnabled(storage.getActiveProfileId());
+        setAutoSync(autoSyncEnabled);
         if (syncSetup.restored) onDataRestored?.();
         syncSetupMessage = syncSetup.restored
-          ? 'Workspace restored from Google Drive. Future changes will sync automatically.'
-          : 'Google Drive backup is ready; future changes will sync automatically.';
+          ? (autoSyncEnabled
+            ? 'Workspace restored from Google Drive. Auto-Sync is enabled.'
+            : 'Workspace restored from Google Drive. Use Sync Now, or enable Auto-Sync when you want.')
+          : (!syncSetup.backupInfo && !autoSyncEnabled
+            ? 'Google connected. Use Sync Now to create your first backup, or enable Auto-Sync.'
+            : autoSyncEnabled
+              ? 'Google Drive backup is ready; Auto-Sync is enabled.'
+              : 'Google Drive backup is ready. Use Sync Now, or enable Auto-Sync when you want.');
       } catch (syncError) {
         const message = syncError instanceof Error ? syncError.message : 'Google Drive backup setup failed.';
         setStatusMsg({ type: 'error', text: message });
@@ -281,6 +298,10 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   const handleSyncNow = async () => {
     if (!isOnline) {
       onToast?.('You are offline. Changes are saved locally and can sync when you reconnect.');
+      return;
+    }
+    if (!isGoogleWorkspaceSyncReady(workspaceProfileId)) {
+      onToast?.('Wait for Google Drive restore to finish before syncing.');
       return;
     }
     let token = accessToken || getGoogleAccessToken();

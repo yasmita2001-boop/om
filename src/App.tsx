@@ -270,9 +270,33 @@ function LifeOSApp() {
   const [isGoogleLocked, setIsGoogleLocked] = useState(!IS_GUEST_MODE);
   const [isUnlockingGoogle, setIsUnlockingGoogle] = useState(false);
   const [googleUnlockError, setGoogleUnlockError] = useState<string | null>(null);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(
+    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+  const lockBackgroundVideoRef = useRef<HTMLVideoElement>(null);
   useAutoLock(() => setIsGoogleLocked(true), !isGoogleLocked);
   const activeProfileIdRef = useRef<string | null>(activeProfileId);
   const loadGenerationRef = useRef(0);
+
+  useEffect(() => {
+    const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const updateMotionPreference = () => setPrefersReducedMotion(motionPreference.matches);
+    motionPreference.addEventListener('change', updateMotionPreference);
+    return () => motionPreference.removeEventListener('change', updateMotionPreference);
+  }, []);
+
+  useEffect(() => {
+    const video = lockBackgroundVideoRef.current;
+    if (!video) return;
+    if (prefersReducedMotion) {
+      video.pause();
+      return;
+    }
+    void video.play().catch((error: unknown) => {
+      console.error('Lock screen background video playback failed:', error);
+    });
+  }, [isGoogleLocked, prefersReducedMotion]);
+
   useEffect(() => {
     activeProfileIdRef.current = activeProfileId;
   }, [activeProfileId]);
@@ -811,16 +835,23 @@ function LifeOSApp() {
     setIsUnlockingGoogle(true);
     setGoogleUnlockError(null);
     try {
-      const { signInWithGoogle, prepareGoogleWorkspaceSync, getGoogleWorkspaceProfileId, beginGoogleWorkspaceSyncSetup } = await import('./lib/googleDriveSync');
+      const { signInWithGoogle, prepareGoogleWorkspaceSync, getGoogleWorkspaceProfileId, beginGoogleWorkspaceSyncSetup, isAutoSyncEnabled } = await import('./lib/googleDriveSync');
       const result = await signInWithGoogle();
       beginGoogleWorkspaceSyncSetup(getGoogleWorkspaceProfileId(result.user));
       await handleGoogleAccountChange(result.user);
       try {
         const syncSetup = await prepareGoogleWorkspaceSync(result.accessToken, result.user);
         if (syncSetup.restored) await loadAllData(getGoogleWorkspaceProfileId(result.user));
+        const autoSyncEnabled = isAutoSyncEnabled(getGoogleWorkspaceProfileId(result.user));
         showToast(syncSetup.restored
-          ? 'Your Google Drive workspace was restored and future changes will sync.'
-          : 'Google Drive backup is ready; future changes will sync automatically.');
+          ? (autoSyncEnabled
+            ? 'Your Google Drive workspace was restored. Auto-Sync is enabled.'
+            : 'Your Google Drive workspace was restored. Use Sync Now, or enable Auto-Sync when you want.')
+          : (!syncSetup.backupInfo && !autoSyncEnabled
+            ? 'Google connected. Use Sync Now to create your first backup, or enable Auto-Sync.'
+            : autoSyncEnabled
+              ? 'Google Drive backup is ready; Auto-Sync is enabled.'
+              : 'Google Drive backup is ready. Use Sync Now, or enable Auto-Sync when you want.'));
       } catch (syncError) {
         console.error('Google Drive workspace restore or setup failed:', syncError);
         showToast('Workspace opened, but Google Drive backup setup failed. Check your connection and try Sync Now.');
@@ -1012,9 +1043,18 @@ function LifeOSApp() {
     return (
       <div className="sanctuary-shell lock-screen">
         <div className="lock-screen__scene" aria-hidden="true">
-          <div className="lock-screen__nebula" />
-          <div className="lock-screen__orbit lock-screen__orbit--one" />
-          <div className="lock-screen__orbit lock-screen__orbit--two" />
+          <video
+            ref={lockBackgroundVideoRef}
+            className="lock-screen__video"
+            autoPlay={!prefersReducedMotion}
+            loop
+            muted
+            playsInline
+            preload="auto"
+            poster="/golden-cosmic-lotus.png"
+          >
+            <source src="/golden-cosmic-lotus.mp4" type="video/mp4" />
+          </video>
         </div>
         <section className="lock-screen__content" aria-labelledby="lock-screen-title">
           <div className="lock-screen__portal" aria-hidden="true">
@@ -1023,28 +1063,27 @@ function LifeOSApp() {
           </div>
           <p className="lock-screen__eyebrow">OM LIFEOS</p>
           <h1 id="lock-screen-title" className="lock-screen__title">Welcome back.</h1>
-          <p className="lock-screen__description">
-            Sign in with your Google account to unlock your workspace.
-          </p>
-          <button
-            type="button"
-            data-lock-action="google"
-            onClick={handleGoogleUnlock}
-            disabled={isUnlockingGoogle}
-            className="lock-screen__button"
-          >
-            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            {isUnlockingGoogle ? 'Signing in…' : 'Unlock with Google'}
-          </button>
-          <div className="lock-screen__divider"><span>or</span></div>
-          <button
-            type="button"
-            data-lock-action="guest"
-            onClick={handleGuestUnlock}
-            className="lock-screen__guest-button"
-          >
-            Continue as guest
-          </button>
+          <div className="lock-screen__actions" role="group" aria-label="Unlock options">
+            <button
+              type="button"
+              data-lock-action="google"
+              onClick={handleGoogleUnlock}
+              disabled={isUnlockingGoogle}
+              className="lock-screen__button"
+            >
+              <span className="lock-screen__action-label">
+                <span>{isUnlockingGoogle ? 'Signing in…' : 'Unlock with Google'}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              data-lock-action="guest"
+              onClick={handleGuestUnlock}
+              className="lock-screen__guest-button"
+            >
+              <span className="lock-screen__action-label">Continue as guest</span>
+            </button>
+          </div>
           {googleUnlockError && (
             <p role="alert" className="lock-screen__error">
               {googleUnlockError}

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   },
   manager: {
     validateImport: vi.fn(),
+    restoreValidatedData: vi.fn(),
     extractCanonicalWorkspaceData: vi.fn()
   }
 }));
@@ -29,7 +30,7 @@ vi.mock('../universalDataManager', () => ({
   UniversalDataManager: { getInstance: () => mocks.manager }
 }));
 
-import { prepareGoogleWorkspaceSync, syncToGoogleDrive } from '../googleDriveSync';
+import { beginGoogleWorkspaceSyncSetup, isGoogleWorkspaceSyncReady, prepareGoogleWorkspaceSync, syncToGoogleDrive } from '../googleDriveSync';
 
 const user = {
   uid: 'user-1',
@@ -53,6 +54,7 @@ describe('Google Drive workspace sync', () => {
     mocks.rows = [];
     mocks.driveEntities = [];
     mocks.operations = [];
+    beginGoogleWorkspaceSyncSetup('google-user-1');
     mocks.storage.getActiveProfileId.mockReturnValue('google-user-1');
     mocks.storage.getAll.mockImplementation(async () => mocks.rows.map(row => ({ ...row })));
     mocks.storage.put.mockImplementation(async (_storeName: string, item: Record<string, any>) => {
@@ -67,6 +69,7 @@ describe('Google Drive workspace sync', () => {
       valid: true,
       bundle: { entities: { finance: mocks.driveEntities } }
     }));
+    mocks.manager.restoreValidatedData.mockResolvedValue({ success: true, restoredRecordCount: 0, storesRestored: 0 });
     mocks.manager.extractCanonicalWorkspaceData.mockImplementation(async () => ({
       cleanData: { finance: mocks.rows.map(row => ({ ...row })) },
       purgedGhostCount: 0
@@ -111,6 +114,7 @@ describe('Google Drive workspace sync', () => {
 
     window.removeEventListener('om_gdrive_auto_sync_changed', onAutoSync);
     expect(result.restored).toBe(true);
+    expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(true);
     expect(mocks.rows.find(row => row.id === 'shared')?.title).toBe('newer Drive value');
     expect(mocks.rows.map(row => row.id).sort()).toEqual(['drive-only', 'local-only', 'shared']);
     expect(mocks.operations).toEqual(['list', 'list', 'download', 'list', 'copy', 'upload']);
@@ -124,7 +128,31 @@ describe('Google Drive workspace sync', () => {
       .toEqual(['drive-only', 'local-only', 'shared']);
   });
 
+  it('keeps sync disabled when Drive restore fails', async () => {
+    mocks.rows = [{ id: 'existing', title: 'local value', updatedAt: 1, profileId: 'google-user-1' }];
+    mocks.manager.validateImport.mockResolvedValue({ valid: false, error: 'invalid Drive backup' });
+
+    await expect(prepareGoogleWorkspaceSync('token', user)).rejects.toThrow('invalid Drive backup');
+
+    expect(isGoogleWorkspaceSyncReady('google-user-1')).toBe(false);
+    expect(localStorage.getItem('om_gdrive_auto_sync_enabled:google-user-1')).toBe('false');
+    expect(mocks.operations).toEqual(['list', 'list', 'download']);
+  });
+
+  it('rejects direct sync calls until the Drive restore setup is ready', async () => {
+    mocks.rows = [{ id: 'existing', title: 'stale local value', updatedAt: 1, profileId: 'google-user-1' }];
+
+    const result = await syncToGoogleDrive('token', user);
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('restore must finish');
+    expect(mocks.operations).toEqual([]);
+  });
+
   it('does not replace an existing Drive backup with an empty workspace', async () => {
+    await prepareGoogleWorkspaceSync('token', user);
+    mocks.operations = [];
+
     const result = await syncToGoogleDrive('token', user);
 
     expect(result.success).toBe(false);

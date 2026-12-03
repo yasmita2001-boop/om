@@ -118,6 +118,21 @@ async function mergeRestoreData(entities: Record<string, any[]>, profileId: stri
 const LOCAL_STORAGE_LAST_SYNC_KEY = 'om_gdrive_last_synced_at';
 const LOCAL_STORAGE_AUTO_SYNC_KEY = 'om_gdrive_auto_sync_enabled';
 const getProfileStorageKey = (key: string, profileId = storage.getActiveProfileId()) => `${key}:${profileId}`;
+const googleSyncReadyProfiles = new Set<string>();
+
+export function beginGoogleWorkspaceSyncSetup(profileId: string): void {
+  googleSyncReadyProfiles.delete(profileId);
+  setAutoSyncEnabled(false, profileId);
+}
+
+export function isGoogleWorkspaceSyncReady(profileId = storage.getActiveProfileId()): boolean {
+  return googleSyncReadyProfiles.has(profileId);
+}
+
+function completeGoogleWorkspaceSyncSetup(profileId: string): void {
+  googleSyncReadyProfiles.add(profileId);
+  setAutoSyncEnabled(true, profileId);
+}
 const getPendingBackupPurgeKey = (profileId = storage.getActiveProfileId()) => `om_gdrive_backup_purge_pending:${profileId}`;
 
 function getPendingBackupPurge(profileId: string): boolean {
@@ -320,7 +335,7 @@ export async function prepareGoogleWorkspaceSync(
     throw new Error('The active workspace does not belong to this Google account.');
   }
 
-  setAutoSyncEnabled(false, profileId);
+  beginGoogleWorkspaceSyncSetup(profileId);
 
   const [backupInfo, storeRows] = await Promise.all([
     findDriveBackupFile(accessToken),
@@ -340,21 +355,21 @@ export async function prepareGoogleWorkspaceSync(
     if (!result.success) throw new Error(result.error || 'Could not restore this Google account backup.');
 
     if (hasLocalRecords) {
-      const syncResult = await syncToGoogleDrive(accessToken, user);
+      const syncResult = await syncToGoogleDrive(accessToken, user, undefined, { allowDuringSetup: true });
       if (!syncResult.success) {
         throw new Error(syncResult.error || 'Could not sync the merged Google account workspace.');
       }
-      setAutoSyncEnabled(true, profileId);
+      completeGoogleWorkspaceSyncSetup(profileId);
       return { restored: true, backupInfo: syncResult.backupInfo || backupInfo };
     }
 
-    setAutoSyncEnabled(true, profileId);
+    completeGoogleWorkspaceSyncSetup(profileId);
     return { restored: true, backupInfo };
   }
 
-  const result = await syncToGoogleDrive(accessToken, user);
+  const result = await syncToGoogleDrive(accessToken, user, undefined, { allowDuringSetup: true });
   if (!result.success) throw new Error(result.error || 'Could not create the first Google Drive backup.');
-  setAutoSyncEnabled(true, profileId);
+  completeGoogleWorkspaceSyncSetup(profileId);
   return { restored: false, backupInfo: result.backupInfo || null };
 }
 
@@ -552,7 +567,8 @@ export async function buildCleanWorkspaceSnapshot(userEmail?: string | null, acc
 export async function syncToGoogleDrive(
   accessToken: string,
   user?: GoogleUser | null,
-  onProgress?: (percent: number, stage: string) => void
+  onProgress?: (percent: number, stage: string) => void,
+  options?: { allowDuringSetup?: boolean }
 ): Promise<{
   success: boolean;
   activeRecordsCount: number;
@@ -567,6 +583,13 @@ export async function syncToGoogleDrive(
     if (storage.getActiveProfileId() !== expectedProfileId) {
       throw new Error('The active workspace does not belong to this Google account.');
     }
+    const allowDuringSetup = options?.allowDuringSetup === true;
+    const ensureSyncReady = () => {
+      if (!allowDuringSetup && !isGoogleWorkspaceSyncReady(expectedProfileId)) {
+        throw new Error('Google Drive restore must finish before this workspace can sync.');
+      }
+    };
+    ensureSyncReady();
     onProgress?.(10, 'preparing data');
     let deletedDriveBackupFiles = 0;
     if (getPendingBackupPurge(expectedProfileId)) {
@@ -600,10 +623,12 @@ export async function syncToGoogleDrive(
       closeDelimiter;
 
     // --- Fix #8: Versioned backups — copy old backup with date suffix before overwriting ---
+    ensureSyncReady();
     if (existingFile) {
       await createDatedBackupCopy(accessToken, existingFile.fileId);
     }
 
+    ensureSyncReady();
     onProgress?.(50, 'uploading');
 
     let response: Response;

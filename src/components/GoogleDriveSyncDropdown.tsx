@@ -24,6 +24,9 @@ import {
   getSavedLastSyncedAt,
   isAutoSyncEnabled,
   setAutoSyncEnabled,
+  beginGoogleWorkspaceSyncSetup,
+  isGoogleWorkspaceSyncReady,
+  getGoogleWorkspaceProfileId,
   prepareGoogleWorkspaceSync,
   GoogleUser,
   GoogleDriveBackupInfo
@@ -123,8 +126,8 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   };
 
   const executeSync = async (token: string, syncUser: GoogleUser | null) => {
-    if (syncingRef.current) return;
     const syncProfileId = storage.getActiveProfileId();
+    if (!isGoogleWorkspaceSyncReady(syncProfileId) || syncingRef.current) return;
     syncingRef.current = true;
     setIsSyncing(true);
     setStatusMsg({ type: 'info', text: 'Syncing workspace to Google Drive...' });
@@ -163,14 +166,14 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
   };
 
   useEffect(() => {
-    if (!user || !accessToken || !autoSync) return;
+    if (!user || !accessToken || !autoSync || !isGoogleWorkspaceSyncReady(workspaceProfileId)) return;
 
     let active = true;
     const schedule = () => {
       if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
       autoSyncTimerRef.current = setTimeout(() => {
         autoSyncTimerRef.current = null;
-        if (!active || !pendingAutoSyncRef.current || !navigator.onLine || syncingRef.current) return;
+        if (!active || !isGoogleWorkspaceSyncReady(workspaceProfileId) || !pendingAutoSyncRef.current || !navigator.onLine || syncingRef.current) return;
         pendingAutoSyncRef.current = false;
         void executeSync(accessToken, user);
       }, 1200);
@@ -225,6 +228,7 @@ export const GoogleDriveSyncDropdown: React.FC<GoogleDriveSyncDropdownProps> = (
     setStatusMsg(null);
     try {
       const res = await signInWithGoogle();
+      beginGoogleWorkspaceSyncSetup(getGoogleWorkspaceProfileId(res.user));
       setUser(res.user);
       setAccessToken(res.accessToken);
       await onAccountChanged?.(res.user);

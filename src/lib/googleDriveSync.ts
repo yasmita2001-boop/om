@@ -116,13 +116,20 @@ async function mergeRestoreData(entities: Record<string, any[]>, profileId: stri
 }
 
 const LOCAL_STORAGE_LAST_SYNC_KEY = 'om_gdrive_last_synced_at';
-const LOCAL_STORAGE_AUTO_SYNC_KEY = 'om_gdrive_auto_sync_enabled';
+const LOCAL_STORAGE_AUTO_SYNC_KEY = 'om_gdrive_auto_sync_user_choice';
 const getProfileStorageKey = (key: string, profileId = storage.getActiveProfileId()) => `${key}:${profileId}`;
 const googleSyncReadyProfiles = new Set<string>();
+const SYNC_READINESS_EVENT = 'om_gdrive_sync_readiness_changed';
+
+function notifySyncReadiness(profileId: string, ready: boolean): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(SYNC_READINESS_EVENT, { detail: { profileId, ready } }));
+  }
+}
 
 export function beginGoogleWorkspaceSyncSetup(profileId: string): void {
   googleSyncReadyProfiles.delete(profileId);
-  setAutoSyncEnabled(false, profileId);
+  notifySyncReadiness(profileId, false);
 }
 
 export function isGoogleWorkspaceSyncReady(profileId = storage.getActiveProfileId()): boolean {
@@ -131,7 +138,7 @@ export function isGoogleWorkspaceSyncReady(profileId = storage.getActiveProfileI
 
 function completeGoogleWorkspaceSyncSetup(profileId: string): void {
   googleSyncReadyProfiles.add(profileId);
-  setAutoSyncEnabled(true, profileId);
+  notifySyncReadiness(profileId, true);
 }
 const getPendingBackupPurgeKey = (profileId = storage.getActiveProfileId()) => `om_gdrive_backup_purge_pending:${profileId}`;
 
@@ -322,9 +329,8 @@ export function setAutoSyncEnabled(enabled: boolean, profileId = storage.getActi
 }
 
 /**
- * Keep the signed-in Google workspace recoverable: restore its Drive backup
- * when this device has no records yet, seed a first backup otherwise, and
- * enable change sync for this Google profile.
+ * Restore the Drive workspace first, merge local records when present, and
+ * only upload changes automatically when the user explicitly enabled Auto-Sync.
  */
 export async function prepareGoogleWorkspaceSync(
   accessToken: string,
@@ -342,6 +348,7 @@ export async function prepareGoogleWorkspaceSync(
     Promise.all(ENTITY_STORES.map(storeName => storage.getAll(storeName, profileId)))
   ]);
   const hasLocalRecords = storeRows.some(rows => rows.length > 0);
+  const autoSyncEnabled = isAutoSyncEnabled(profileId);
 
   if (backupInfo) {
     const settings = await storage.getSingleton<AppState>('appSettings', profileId);
@@ -354,7 +361,7 @@ export async function prepareGoogleWorkspaceSync(
     );
     if (!result.success) throw new Error(result.error || 'Could not restore this Google account backup.');
 
-    if (hasLocalRecords) {
+    if (hasLocalRecords && autoSyncEnabled) {
       const syncResult = await syncToGoogleDrive(accessToken, user, undefined, { allowDuringSetup: true });
       if (!syncResult.success) {
         throw new Error(syncResult.error || 'Could not sync the merged Google account workspace.');
@@ -365,6 +372,11 @@ export async function prepareGoogleWorkspaceSync(
 
     completeGoogleWorkspaceSyncSetup(profileId);
     return { restored: true, backupInfo };
+  }
+
+  if (!autoSyncEnabled) {
+    completeGoogleWorkspaceSyncSetup(profileId);
+    return { restored: false, backupInfo: null };
   }
 
   const result = await syncToGoogleDrive(accessToken, user, undefined, { allowDuringSetup: true });
